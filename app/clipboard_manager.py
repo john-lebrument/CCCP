@@ -1,7 +1,9 @@
 import ctypes
 import time
-from typing import Optional
+from typing import Optional, Union
+from pathlib import Path
 from PyQt6.QtCore import QObject, pyqtSignal, QTimer
+from PyQt6.QtGui import QImage
 from PyQt6.QtWidgets import QApplication
 
 from app.storage import StorageManager
@@ -74,10 +76,26 @@ class ClipboardManager(QObject):
             self.last_text = current
             self.storage.add_history(current)
 
+    # ------------------------------------------------------------------
+    # Surveil du presse-papier
+    # ------------------------------------------------------------------
     def _on_clipboard_changed(self) -> None:
         if self._ignore_changes:
             return
 
+        md = self.clipboard.mimeData()
+
+        # --- Images du presse-papier (les vidéos ne sont JAMAIS capturées :
+        #     seules les images bitmap, CF_BITMAP/CF_DIB, sont traitées) ---
+        if md is not None and md.hasImage():
+            img = md.imageData()
+            if img is not None and not img.isNull():
+                added = self.storage.add_image_history(img)
+                if added and self.storage.history:
+                    self.history_updated.emit(self.storage.history[0])
+                return
+
+        # --- Texte classique ---
         try:
             text = self.clipboard.text()
         except Exception:
@@ -91,6 +109,19 @@ class ClipboardManager(QObject):
             added = self.storage.add_history(text)
             if added and self.storage.history:
                 self.history_updated.emit(self.storage.history[0])
+
+    # ------------------------------------------------------------------
+    # Collage
+    # ------------------------------------------------------------------
+    def _send_ctrl_v(self) -> None:
+        """Envoie Ctrl+V via keybd_event."""
+        user32.keybd_event(VK_CONTROL, 0, 0, 0)
+        time.sleep(0.02)
+        user32.keybd_event(VK_V, 0, 0, 0)
+        time.sleep(0.03)
+        user32.keybd_event(VK_V, 0, KEYEVENTF_KEYUP, 0)
+        time.sleep(0.02)
+        user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
 
     def paste_text(self, text: str, target_hwnd: Optional[int] = None, add_to_history: bool = False) -> None:
         """Paste the provided text into the active/target window via Ctrl+V."""
@@ -121,19 +152,51 @@ class ClipboardManager(QObject):
             release_all_modifiers()
             time.sleep(0.02)
 
-            # Send Ctrl + V
-            user32.keybd_event(VK_CONTROL, 0, 0, 0)
-            time.sleep(0.02)
-            user32.keybd_event(VK_V, 0, 0, 0)
-            time.sleep(0.03)
-            user32.keybd_event(VK_V, 0, KEYEVENTF_KEYUP, 0)
-            time.sleep(0.02)
-            user32.keybd_event(VK_CONTROL, 0, KEYEVENTF_KEYUP, 0)
+            self._send_ctrl_v()
 
         finally:
             if not add_to_history:
                 # Re-enable listening after a short delay
                 QTimer.singleShot(300, self._enable_monitoring)
+
+    def paste_image(self, image_path: Union[str, Path],
+                    target_hwnd: Optional[int] = None) -> bool:
+        """Copie l'image dans le presse-papier et l'insère via Ctrl+V."""
+        img = QImage(str(image_path))
+        if img.isNull():
+            return False
+
+        release_all_modifiers()
+
+        if target_hwnd and user32.IsWindow(target_hwnd):
+            force_window_foreground(target_hwnd)
+            time.sleep(0.09)
+
+        self._ignore_changes = True
+        try:
+            self.clipboard.clear()
+            self.clipboard.setImage(img)
+            time.sleep(0.05)
+            release_all_modifiers()
+            time.sleep(0.02)
+            self._send_ctrl_v()
+            return True
+        finally:
+            QTimer.singleShot(300, self._enable_monitoring)
+
+    def copy_image_to_clipboard(self, image_path: Union[str, Path]) -> bool:
+        """Mette l'image dans le presse-papier sans coller."""
+        img = QImage(str(image_path))
+        if img.isNull():
+            return False
+
+        self._ignore_changes = True
+        try:
+            self.clipboard.clear()
+            self.clipboard.setImage(img)
+            return True
+        finally:
+            QTimer.singleShot(300, self._enable_monitoring)
 
     def _enable_monitoring(self) -> None:
         self._ignore_changes = False

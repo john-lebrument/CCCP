@@ -10,6 +10,7 @@ else:
 
 DATA_DIR = BASE_DIR / "data"
 DATA_FILE = DATA_DIR / "clipboard_data.json"
+DATA_IMAGES_DIR = DATA_DIR / "images"
 
 ICON_DIR = BASE_DIR / "Icone"
 ICON_ICO = ICON_DIR / "icone.ico"
@@ -17,7 +18,14 @@ ICON_PNG = ICON_DIR / "icone.png"
 
 APP_NAME = "cccp"
 APP_TITLE = "CCCP - Couper, Copier, Coller, Persistant"
-APP_VERSION = "1.3"
+APP_VERSION = "1.4"
+
+# GitHub release used by the built-in updater (Paramètres > Mise à jour)
+GITHUB_REPO_OWNER = "john-lebrument"
+GITHUB_REPO_NAME = "CCCP"
+GITHUB_API_LATEST_RELEASE = (
+    f"https://api.github.com/repos/{GITHUB_REPO_OWNER}/{GITHUB_REPO_NAME}/releases/latest"
+)
 
 DEFAULT_MAX_HISTORY = 100
 DEFAULT_TRIGGER_MOUSE = "Alt+RightClick"

@@ -1,22 +1,25 @@
 import os
-from typing import Optional, Dict, Any, List
+from pathlib import Path
+from typing import Optional, Dict, Any, List, Callable
 from PyQt6.QtWidgets import (
     QMainWindow, QWidget, QVBoxLayout, QHBoxLayout, QTabWidget,
     QTreeWidget, QTreeWidgetItem, QPushButton, QLabel, QLineEdit,
     QTableWidget, QTableWidgetItem, QHeaderView, QPlainTextEdit,
     QMessageBox, QFileDialog, QSpinBox, QCheckBox, QGroupBox, QSplitter,
-    QDialog, QRadioButton, QButtonGroup, QMenu, QComboBox
+    QDialog, QRadioButton, QButtonGroup, QMenu, QComboBox, QProgressBar
 )
-from PyQt6.QtCore import Qt, pyqtSignal
-from PyQt6.QtGui import QIcon, QFont, QAction
+from PyQt6.QtCore import Qt, pyqtSignal, QTimer
+from PyQt6.QtGui import QIcon, QFont, QAction, QPixmap
 
 from app.config import (
-    APP_TITLE, APP_VERSION, DATA_FILE, DEFAULT_MAX_HISTORY,
-    DEFAULT_TRIGGER_MOUSE, DEFAULT_TRIGGER_HOTKEY
+    APP_TITLE, APP_VERSION, DATA_FILE, DATA_DIR, BASE_DIR,
+    DEFAULT_MAX_HISTORY, DEFAULT_TRIGGER_MOUSE, DEFAULT_TRIGGER_HOTKEY
 )
 from app.storage import StorageManager
 from app.clipboard_manager import ClipboardManager
 from app.win_hooks import WindowsHookManager
+from app import autostart
+from app import updater
 from app.ui.snippet_dialog import SnippetEditDialog
 from app.ui.shortcuts_dialog import ShortcutsViewerDialog
 from app.ui.shortcut_input_widget import ShortcutInputWidget
@@ -45,12 +48,14 @@ class MainWindow(QMainWindow):
         self,
         storage: StorageManager,
         clipboard_manager: ClipboardManager,
-        hook_manager: WindowsHookManager
+        hook_manager: WindowsHookManager,
+        on_force_quit: Optional[Callable[[], None]] = None
     ):
         super().__init__()
         self.storage = storage
         self.clipboard_manager = clipboard_manager
         self.hook_manager = hook_manager
+        self.on_force_quit = on_force_quit
 
         self.setWindowTitle(f"{APP_TITLE} v{APP_VERSION}")
         self.resize(850, 600)
@@ -100,6 +105,12 @@ class MainWindow(QMainWindow):
         )
         info_label.setStyleSheet("background-color: #f0f4f8; padding: 6px 10px; border-radius: 4px; border: 1px solid #d0d7de;")
         layout.addWidget(info_label)
+
+        # Barre de recherche (filtre l'arborescence en temps réel)
+        self.snip_search_input = QLineEdit()
+        self.snip_search_input.setPlaceholderText("🔍 Rechercher un extrait (nom ou contenu)...")
+        self.snip_search_input.textChanged.connect(self._on_snippet_search_changed)
+        layout.addWidget(self.snip_search_input)
 
         # Tree Widget with Drag & Drop Reordering
         self.tree = ReorderableTreeWidget()
@@ -199,6 +210,45 @@ class MainWindow(QMainWindow):
         if hasattr(self, "btn_toggle_expand"):
             self.btn_toggle_expand.setText("🔽 Tout replier")
         self._sync_hotkeys_to_hook()
+
+    # --- Recherche dans l'arborescence ---
+    def _on_snippet_search_changed(self, query: str):
+        self._apply_snippet_search_filter(query)
+
+    def _apply_snippet_search_filter(self, query: str):
+        """Affiche les extraits correspondant à la recherche (nom ou contenu).
+
+        Un dossier reste visible si son nom correspond ou si l'un de ses
+        descendants est visible.
+        """
+        q = query.strip().lower()
+        if not q:
+            # Pas de filtre : on reconstruit l'arbre pour tout réafficher
+            self._refresh_snippets_tree()
+            return
+
+        def item_matches(item: QTreeWidgetItem) -> bool:
+            node = item.data(0, Qt.ItemDataRole.UserRole) or {}
+            name = node.get("name", "").lower()
+            content = (node.get("content", "") or "").lower()
+            return q in name or q in content
+
+        def filter_children(item: QTreeWidgetItem) -> bool:
+            any_visible = False
+            for i in range(item.childCount()):
+                child = item.child(i)
+                child_visible = item_matches(child) or (
+                    filter_children(child) if child.childCount() else False
+                )
+                child.setHidden(not child_visible)
+                if child_visible:
+                    any_visible = True
+            return any_visible
+
+        for i in range(self.tree.topLevelItemCount()):
+            item = self.tree.topLevelItem(i)
+            visible = item_matches(item) or filter_children(item)
+            item.setHidden(not visible)
 
     def _get_selected_node_and_parent(self):
         selected_items = self.tree.selectedItems()
@@ -391,13 +441,21 @@ class MainWindow(QMainWindow):
         preview_container = QWidget()
         preview_layout = QVBoxLayout(preview_container)
         preview_layout.setContentsMargins(0, 5, 0, 0)
-        preview_label = QLabel("<b>Aperçu complet du texte sélectionné :</b>")
+        preview_label = QLabel("<b>Aperçu de l'élément sélectionné :</b>")
         self.hist_preview = QPlainTextEdit()
         self.hist_preview.setReadOnly(True)
         self.hist_preview.setContextMenuPolicy(Qt.ContextMenuPolicy.CustomContextMenu)
         self.hist_preview.customContextMenuRequested.connect(self._show_history_preview_context_menu)
         preview_layout.addWidget(preview_label)
         preview_layout.addWidget(self.hist_preview)
+
+        # Aperçu des images (affiché à la place du texte quand l'élément est une image)
+        self.hist_image_preview = QLabel()
+        self.hist_image_preview.setAlignment(Qt.AlignmentFlag.AlignCenter)
+        self.hist_image_preview.setContentsMargins(12, 0, 12, 0)
+        self.hist_image_preview.setStyleSheet("background-color: #fafbfc; border: 1px solid #e0e0e0; border-radius: 4px;")
+        self.hist_image_preview.setVisible(False)
+        preview_layout.addWidget(self.hist_image_preview)
         splitter.addWidget(preview_container)
 
         splitter.setSizes([300, 150])
@@ -430,13 +488,18 @@ class MainWindow(QMainWindow):
         query = self.hist_search_input.text().strip().lower()
         items = self.storage.history
         if query:
-            items = [it for it in items if query in it.get("content", "").lower()]
+            items = [it for it in items if query in self._history_searchable(it).lower()]
 
         self.hist_table.setRowCount(len(items))
         for row, item in enumerate(items):
-            content = item.get("content", "").replace("\n", " ").replace("\r", "")
-            if len(content) > 70:
-                content = content[:67] + "..."
+            if item.get("kind") == "image":
+                content = f"🖼️ Image {item.get('width', 0)}×{item.get('height', 0)} px"
+                size_str = f"{item.get('width', 0)}×{item.get('height', 0)} px"
+            else:
+                content = item.get("content", "").replace("\n", " ").replace("\r", "")
+                if len(content) > 70:
+                    content = content[:67] + "..."
+                size_str = f"{item.get('length', 0)} car."
 
             col_num = QTableWidgetItem(str(row + 1))
             col_num.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
@@ -444,7 +507,7 @@ class MainWindow(QMainWindow):
             col_preview = QTableWidgetItem(content)
             col_preview.setData(Qt.ItemDataRole.UserRole, item)
 
-            col_size = QTableWidgetItem(f"{item.get('length', 0)} car.")
+            col_size = QTableWidgetItem(size_str)
             col_size.setTextAlignment(Qt.AlignmentFlag.AlignCenter)
 
             col_time = QTableWidgetItem(item.get("timestamp", ""))
@@ -455,6 +518,13 @@ class MainWindow(QMainWindow):
             self.hist_table.setItem(row, 2, col_size)
             self.hist_table.setItem(row, 3, col_time)
 
+    @staticmethod
+    def _history_searchable(item: dict) -> str:
+        """Texte recherché d'un élément (pour une image : type + dimensions)."""
+        if item.get("kind") == "image":
+            return f"image {item.get('width', 0)}x{item.get('height', 0)}"
+        return item.get("content", "") or ""
+
     def _on_search_filter_changed(self):
         self._refresh_history_table()
 
@@ -462,13 +532,37 @@ class MainWindow(QMainWindow):
         selected_rows = self.hist_table.selectedItems()
         if not selected_rows:
             self.hist_preview.clear()
+            self.hist_image_preview.clear()
             return
         row = self.hist_table.currentRow()
         item_cell = self.hist_table.item(row, 1)
         if item_cell:
             data = item_cell.data(Qt.ItemDataRole.UserRole)
             if data:
-                self.hist_preview.setPlainText(data.get("content", ""))
+                self._show_history_preview(data)
+
+    def _show_history_preview(self, item: dict):
+        """Affiche l'aperçu (texte ou image) de l'élément sélectionné."""
+        if item.get("kind") == "image":
+            self.hist_image_preview.clear()
+            path = self.storage.image_path_for(item)
+            if path and Path(path).exists():
+                pixmap = QPixmap(str(path))
+                if not pixmap.isNull():
+                    max_w = max(80, self.hist_image_preview.width() - 24)
+                    max_h = max(80, self.hist_image_preview.height() - 24)
+                    pixmap = pixmap.scaled(
+                        max_w, max_h,
+                        Qt.AspectRatioMode.KeepAspectRatio,
+                        Qt.TransformationMode.SmoothTransformation
+                    )
+                self.hist_image_preview.setPixmap(pixmap)
+            self.hist_image_preview.setVisible(True)
+            self.hist_preview.setVisible(False)
+        else:
+            self.hist_image_preview.setVisible(False)
+            self.hist_preview.setVisible(True)
+            self.hist_preview.setPlainText(item.get("content", ""))
 
     def _on_history_double_clicked(self, item):
         self._copy_selected_history()
@@ -485,6 +579,16 @@ class MainWindow(QMainWindow):
         if not item:
             QMessageBox.information(self, "Sélection requise", "Veuillez sélectionner un élément de l'historique.")
             return
+        if item.get("kind") == "image":
+            path = self.storage.image_path_for(item)
+            if path and Path(path).exists():
+                if self.clipboard_manager.copy_image_to_clipboard(path):
+                    QMessageBox.information(self, "Copié", "Image copiée dans le presse-papier !")
+                else:
+                    QMessageBox.warning(self, "Erreur", "Impossible de lire l'image.")
+            else:
+                QMessageBox.warning(self, "Image introuvable", "Le fichier image de cet élément n'existe plus sur le disque.")
+            return
         self.clipboard_manager.clipboard.setText(item.get("content", ""))
         QMessageBox.information(self, "Copié", "Texte copié dans le presse-papier !")
 
@@ -492,6 +596,14 @@ class MainWindow(QMainWindow):
         item = self._get_selected_history_item()
         if not item:
             QMessageBox.information(self, "Sélection requise", "Veuillez sélectionner un élément de l'historique.")
+            return
+        if item.get("kind") == "image":
+            QMessageBox.information(
+                self,
+                "Non disponible pour les images",
+                "Une image ne peut pas être convertie en extrait texte.\n"
+                "Vous pouvez la copier (bouton 📋 Copier) pour la coller ailleurs."
+            )
             return
 
         content = item.get("content", "")
@@ -544,23 +656,26 @@ class MainWindow(QMainWindow):
         item = self._get_selected_history_item()
         if not item:
             return
+        is_image = item.get("kind") == "image"
         text = item.get("content", "").strip()
-        if not text:
+        if not text and not is_image:
             return
 
         menu = QMenu(self)
-        act_copy = menu.addAction("📋 Copier")
+        act_copy = menu.addAction("🖼️ Copier l'image" if is_image else "📋 Copier")
         act_copy.triggered.connect(self._copy_selected_history)
-        menu.addSeparator()
 
-        menu_deposit = menu.addMenu("📁 Déposer dans un dossier...")
-        folders = self.storage.get_all_folders_flat()
-        for fid, fpath in folders:
-            act = menu_deposit.addAction(f"📁 {fpath}")
-            act.triggered.connect(lambda ch, f_id=fid, p_name=fpath, t=text: self._deposit_snippet_to_folder(t, f_id, p_name))
+        if not is_image:
+            menu.addSeparator()
 
-        act_custom = menu.addAction("⭐ Déposer et personnaliser (Titre, Raccourci)...")
-        act_custom.triggered.connect(self._save_history_as_snippet)
+            menu_deposit = menu.addMenu("📁 Déposer dans un dossier...")
+            folders = self.storage.get_all_folders_flat()
+            for fid, fpath in folders:
+                act = menu_deposit.addAction(f"📁 {fpath}")
+                act.triggered.connect(lambda ch, f_id=fid, p_name=fpath, t=text: self._deposit_snippet_to_folder(t, f_id, p_name))
+
+            act_custom = menu.addAction("⭐ Déposer et personnaliser (Titre, Raccourci)...")
+            act_custom.triggered.connect(self._save_history_as_snippet)
 
         menu.addSeparator()
         act_del = menu.addAction("🗑️ Supprimer")
@@ -678,6 +793,36 @@ class MainWindow(QMainWindow):
         grp_trig_layout.addWidget(btn_view_shortcuts)
 
         layout.addWidget(grp_triggers)
+
+        # Group: Démarrage & Mise à jour
+        grp_update = QGroupBox("Démarrage & Mise à jour")
+        grp_update_layout = QVBoxLayout(grp_update)
+        grp_update_layout.setSpacing(10)
+
+        self.chk_autostart = QCheckBox("Lancer CCCP automatiquement au démarrage de Windows")
+        try:
+            self.chk_autostart.setChecked(autostart.is_autostart())
+        except Exception:
+            self.chk_autostart.setChecked(False)
+        self.chk_autostart.toggled.connect(self._on_autostart_toggled)
+        grp_update_layout.addWidget(self.chk_autostart)
+
+        upd_row = QHBoxLayout()
+        self.btn_check_update = QPushButton("🔄 Vérifier les mises à jour sur GitHub...")
+        self.btn_check_update.clicked.connect(self._check_for_updates)
+        upd_row.addWidget(self.btn_check_update)
+        self.update_status_label = QLabel(f"Version actuelle : {APP_VERSION}")
+        upd_row.addWidget(self.update_status_label)
+        upd_row.addStretch()
+        grp_update_layout.addLayout(upd_row)
+
+        self.update_progress = QProgressBar()
+        self.update_progress.setRange(0, 100)
+        self.update_progress.setValue(0)
+        self.update_progress.setVisible(False)
+        grp_update_layout.addWidget(self.update_progress)
+
+        layout.addWidget(grp_update)
 
         # Group: Backup & Export / Import
         grp_backup = QGroupBox("Sauvegarde, Exportation & Importation")
@@ -825,6 +970,143 @@ class MainWindow(QMainWindow):
             )
         except Exception as e:
             QMessageBox.critical(self, "Erreur CopyQ", f"Erreur lors de l'importation du fichier CopyQ :\n{e}")
+
+    # =========================================================================
+    # AUTOSTART & UPDATES (Démarrage & Mises à jour)
+    # =========================================================================
+    def _on_autostart_toggled(self, checked: bool):
+        try:
+            autostart.set_autostart(checked)
+        except Exception as e:
+            self.chk_autostart.blockSignals(True)
+            self.chk_autostart.setChecked(not checked)
+            self.chk_autostart.blockSignals(False)
+            QMessageBox.critical(self, "Erreur", f"Impossible de modifier le démarrage automatique :\n{e}")
+            return
+        msg = ("✅ CCCP démarrera automatiquement avec Windows." if checked
+               else "Démarrage automatique désactivé.")
+        self.statusBar().showMessage(msg, 4000)
+
+    def _check_for_updates(self):
+        self.btn_check_update.setEnabled(False)
+        self.update_status_label.setStyleSheet("")
+        self.update_status_label.setText("🔎 Interrogation de GitHub...")
+        worker = updater.UpdateCheckWorker(self)
+        self._update_check_worker = worker
+        worker.found_update.connect(self._on_update_found)
+        worker.up_to_date.connect(self._on_up_to_date)
+        worker.failed.connect(self._on_update_check_failed)
+        worker.start()
+
+    def _on_up_to_date(self, version: str):
+        self.btn_check_update.setEnabled(True)
+        self.update_status_label.setText(f"✅ Dernière version (v{version}).")
+        self.update_status_label.setStyleSheet("color: #2e7d32;")
+        self.statusBar().showMessage(f"CCCP est à jour (v{version}).", 4000)
+
+    def _on_update_check_failed(self, error: str):
+        self.btn_check_update.setEnabled(True)
+        self.update_status_label.setText("❌ Vérification impossible.")
+        self.update_status_label.setStyleSheet("color: #c62828;")
+        QMessageBox.critical(self, "Mise à jour",
+                             "Impossible de vérifier les mises à jour sur GitHub :\n"
+                             f"{error}\n\nVérifiez votre connexion Internet.")
+
+    def _on_update_found(self, release: dict):
+        self.btn_check_update.setEnabled(True)
+        self.update_status_label.setText(f"🆕 Version v{release['version']} disponible !")
+        self.update_status_label.setStyleSheet("color: #005a9e; font-weight: bold;")
+        if not release.get("zip_url"):
+            QMessageBox.warning(
+                self, "Mise à jour",
+                f"La release v{release['version']} existe sur GitHub, mais aucun fichier "
+                ".zip portable (CCCP_v*_Portable.zip) n'y est joint."
+            )
+            return
+        body = (release.get("body") or "").strip()
+        body_html = f"<br><br><small>{body[:400]}</small>" if body else ""
+        reply = QMessageBox.question(
+            self,
+            "Nouvelle version disponible",
+            f"La version <b>v{release['version']}</b> de CCCP est disponible "
+            f"(vous utilisez la v{APP_VERSION}).{body_html}<br><br>"
+            "Vos <b>extraits, votre historique et vos images</b> seront conservés.<br>"
+            "L'application se relancera automatiquement après l'installation.",
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No,
+            QMessageBox.StandardButton.Yes
+        )
+        if reply != QMessageBox.StandardButton.Yes:
+            return
+        self._start_update_download(release)
+
+    def _start_update_download(self, release: dict):
+        zip_name = release.get("zip_name") or "cccp_update.zip"
+        DATA_DIR.mkdir(parents=True, exist_ok=True)
+        zip_path = DATA_DIR / f"cccp_update_{zip_name}"
+        if zip_path.exists():
+            zip_path.unlink()
+
+        self.btn_check_update.setEnabled(False)
+        self.update_status_label.setStyleSheet("color: #005a9e;")
+        self.update_status_label.setText(f"⬇️ Téléchargement de la v{release['version']}...")
+        self.update_progress.setValue(0)
+        self.update_progress.setVisible(True)
+
+        worker = updater.DownloadWorker(release["zip_url"], zip_path, self)
+        self._update_download_worker = worker
+        worker.progress.connect(self._on_update_download_progress)
+        worker.finished_ok.connect(self._on_update_download_done)
+        worker.failed.connect(self._on_update_download_failed)
+        worker.start()
+
+    def _on_update_download_progress(self, percent: int, total: int):
+        self.update_progress.setValue(percent)
+        self.update_status_label.setText(f"⬇️ {percent}% ({total / (1024 * 1024):.1f} Mo)")
+
+    def _on_update_download_failed(self, error: str):
+        self.btn_check_update.setEnabled(True)
+        self.update_progress.setVisible(False)
+        self.update_status_label.setText("❌ Échec du téléchargement.")
+        self.update_status_label.setStyleSheet("color: #c62828;")
+        QMessageBox.critical(self, "Mise à jour",
+                             "Échec du téléchargement de la nouvelle version :\n"
+                             f"{error}")
+
+    def _on_update_download_done(self, zip_path_str: str):
+        zip_path = Path(zip_path_str)
+        self.update_progress.setValue(100)
+        self.update_status_label.setText("📦 Préparation de la mise à jour...")
+        try:
+            prep = updater.prepare_update(zip_path)
+        except Exception as e:
+            self._fail_update(f"Échec de l'extraction de l'archive :\n{e}")
+            return
+        if not prep.get("new_exe"):
+            self._fail_update("Aucun exécutable cccp_*.exe trouvé dans l'archive téléchargée.")
+            return
+        try:
+            newapp_rel = os.path.relpath(prep["newapp"], BASE_DIR)
+            updater.launch_update_bat(BASE_DIR, prep["new_exe"], newapp_rel)
+        except Exception as e:
+            self._fail_update(f"Échec du lancement du script de mise à jour :\n{e}")
+            return
+        try:
+            zip_path.unlink(missing_ok=True)
+        except Exception:
+            pass
+        self.update_status_label.setText("🔄 Fermeture... L'application va se relancer.")
+        self.update_status_label.setStyleSheet("color: #2e7d32;")
+        if self.on_force_quit:
+            QTimer.singleShot(300, self.on_force_quit)
+        else:
+            QTimer.singleShot(300, lambda: (self.hide(), self.close()))
+
+    def _fail_update(self, message: str):
+        self.btn_check_update.setEnabled(True)
+        self.update_progress.setVisible(False)
+        self.update_status_label.setText("❌ Mise à jour annulée.")
+        self.update_status_label.setStyleSheet("color: #c62828;")
+        QMessageBox.critical(self, "Mise à jour", message)
 
     # =========================================================================
     # WINDOW CLOSE BEHAVIOR

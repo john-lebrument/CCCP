@@ -6,10 +6,10 @@ from pathlib import Path
 from app.config import DEFAULT_SNIPPETS
 
 ROOT = Path(__file__).parent
-DIST_APP = ROOT / "dist" / "cccp_1.3"
-ZIP_OUTPUT = ROOT / "dist" / "CCCP_v1.3_Portable.zip"
+DIST_APP = ROOT / "dist" / "cccp_1.4"
+ZIP_OUTPUT = ROOT / "dist" / "CCCP_v1.4_Portable.zip"
 STAGING_ROOT = ROOT / "dist" / "staging_portable"
-STAGING = STAGING_ROOT / "CCCP_v1.3_Portable"
+STAGING = STAGING_ROOT / "CCCP_v1.4_Portable"
 
 def main():
     if STAGING_ROOT.exists():
@@ -24,7 +24,7 @@ def main():
         shutil.copytree(src_icone, STAGING / "Icone", dirs_exist_ok=True)
 
     bat_file = STAGING / "Lancer_cccp.bat"
-    bat_file.write_text('@echo off\nstart "" "%~dp0cccp_1.3.exe"\nexit\n', encoding="utf-8")
+    bat_file.write_text('@echo off\nstart "" "%~dp0cccp_1.4.exe"\nexit\n', encoding="utf-8")
 
     data_dir = STAGING / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -44,12 +44,18 @@ def main():
 
     readme_file = STAGING / "README.txt"
     readme_file.write_text(
-        "CCCP (Couper, Copier, Coller, Persistant) v1.3 - Portable\n"
+        "CCCP (Couper, Copier, Coller, Persistant) v1.4 - Portable\n"
         "======================================================\n\n"
         "Lancement :\n"
-        "- Double-cliquez sur 'cccp_1.3.exe' ou 'Lancer_cccp.bat'.\n"
+        "- Double-cliquez sur 'cccp_1.4.exe' ou 'Lancer_cccp.bat'.\n"
         "- L'application se loge discrètement près de l'horloge Windows.\n"
-        "- Pressez Alt + Clic Droit dans n'importe quelle application pour coller un extrait ou un historique !\n",
+        "- Pressez Alt + Clic Droit dans n'importe quelle application pour coller un extrait ou un historique !\n"
+        "\n"
+        "Nouveautés v1.4 :\n"
+        "- Capture des images du presse-papier (les vidéos ne sont PAS capturées).\n"
+        "- Barre de recherche dans le menu flottant et dans l'onglet Extraits.\n"
+        "- Lancement automatique au démarrage de Windows (onglet Paramètres).\n"
+        "- Vérification et mise à jour depuis GitHub, sans écraser vos données (data/).\n",
         encoding="utf-8"
     )
 

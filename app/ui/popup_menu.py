@@ -1,8 +1,9 @@
 import ctypes
+from pathlib import Path
 from typing import List, Dict, Any, Callable, Optional
 from PyQt6.QtWidgets import (
     QMenu, QApplication, QWidget, QVBoxLayout, QLabel,
-    QDialog, QMessageBox, QPlainTextEdit, QFrame
+    QDialog, QMessageBox, QPlainTextEdit, QFrame, QLineEdit, QWidgetAction
 )
 from PyQt6.QtGui import QAction, QIcon, QCursor, QFont, QMouseEvent, QKeyEvent
 from PyQt6.QtCore import QPoint, Qt, QTimer, pyqtSignal, QEvent
@@ -174,12 +175,14 @@ class SnippetPopupMenu:
         storage: StorageManager,
         on_select_paste: Callable[[str, Optional[int]], None],
         on_open_manager: Callable[[], None],
-        on_data_changed: Optional[Callable[[], None]] = None
+        on_data_changed: Optional[Callable[[], None]] = None,
+        on_select_paste_image: Optional[Callable[[str, Optional[int]], None]] = None
     ):
         self.storage = storage
         self.on_select_paste = on_select_paste
         self.on_open_manager = on_open_manager
         self.on_data_changed = on_data_changed
+        self.on_select_paste_image = on_select_paste_image
 
         # Preview Popup
         self.preview_popup = SnippetPreviewPopup()
@@ -215,6 +218,80 @@ class SnippetPopupMenu:
         self.hover_timer.stop()
         self.preview_popup.hide()
 
+    # --- Recherche / filtre du menu flottant ---
+    @staticmethod
+    def _menu_action_searchable(action: QAction) -> str:
+        """Texte indexable d'une entrée du menu (titre, nom, contenu, dims image)."""
+        data = action.data()
+        if not isinstance(data, dict):
+            return ""
+        parts = [data.get("title", "") or ""]
+        if data.get("type") == "history":
+            item = data.get("item", {})
+            if item.get("kind") == "image":
+                parts.append(f"image {item.get('width', 0)}x{item.get('height', 0)}")
+            else:
+                parts.append(item.get("content", "") or "")
+        elif data.get("type") == "snippet":
+            node = data.get("node", {})
+            parts.append(node.get("name", "") or "")
+            parts.append(node.get("content", "") or "")
+        return " ".join(parts).lower()
+
+    def _apply_menu_filter(self, menu: QMenu, query: str) -> None:
+        """Ne garde que les entrées correspondant à la recherche.
+
+        Un dossier reste visible si son nom correspond ou si l'un de ses
+        descendants est visible. Les en-têtes et séparateurs sont masqués.
+        """
+        def _filter(menu_item: QMenu) -> bool:
+            any_visible = False
+            for action in menu_item.actions():
+                if action.isWidgetAction():
+                    continue  # la barre de recherche reste toujours visible
+                if action.isSeparator():
+                    action.setVisible(False)
+                    continue
+                sub = action.menu()
+                if sub is not None:
+                    child_visible = _filter(sub)
+                    action.setVisible(child_visible or (query in action.text().lower()))
+                else:
+                    role = action.property("cccp_role")
+                    if role == "keep":
+                        action.setVisible(True)
+                    elif role == "info":
+                        action.setVisible(False)
+                    else:
+                        action.setVisible(query in self._menu_action_searchable(action))
+                if action.isVisible():
+                    any_visible = True
+            return any_visible
+
+        _filter(menu)
+
+    @staticmethod
+    def _reset_menu_filter(menu: QMenu) -> None:
+        def _restore(menu_item: QMenu) -> None:
+            for action in menu_item.actions():
+                action.setVisible(True)
+                sub = action.menu()
+                if sub is not None:
+                    _restore(sub)
+        _restore(menu)
+
+    def _paste_image_item(self, image_path: str, target_hwnd: Optional[int]) -> None:
+        """Colle une image d'historique (ou la copie dans le presse-papier)."""
+        if self.on_select_paste_image:
+            self.on_select_paste_image(image_path, target_hwnd)
+            return
+        from PyQt6.QtGui import QPixmap
+        pixmap = QPixmap(image_path)
+        if not pixmap.isNull():
+            app_clip = QApplication.clipboard()
+            app_clip.clear()
+            app_clip.setPixmap(pixmap)
+
     def show_at(self, x: int, y: int, target_hwnd: Optional[int] = None) -> None:
         # Force Windows foreground activation
         user32.AllowSetForegroundWindow(-1)
@@ -230,13 +307,33 @@ class SnippetPopupMenu:
         # Title header
         title_action = menu.addAction("⚡ CCCP - Couper, Copier, Coller")
         title_action.setEnabled(False)
+        title_action.setProperty("cccp_role", "info")
         menu.addSeparator()
+
+        # Barre de recherche : filtre les entrées du menu en temps réel
+        search_widget = QLineEdit()
+        search_widget.setPlaceholderText("🔍 Filtrer les extraits et l'historique...")
+        search_widget.setFixedWidth(260)
+        search_widget.setStyleSheet("padding: 4px 6px;")
+        search_widget.returnPressed.connect(lambda: menu.close())
+        search_action = QWidgetAction(menu)
+        search_action.setWidget(search_widget)
+        search_action.setProperty("cccp_role", "keep")
+        menu.addAction(search_action)
+
+        def _on_search(text: str):
+            if text.strip():
+                self._apply_menu_filter(menu, text.strip().lower())
+            else:
+                self._reset_menu_filter(menu)
+        search_widget.textChanged.connect(_on_search)
 
         # 1. Extraits épinglés
         pinned_snippets = self.storage.get_pinned_snippets()
         if pinned_snippets:
             pin_title = menu.addAction("📌 ÉPINGLÉS (Prioritaires)")
             pin_title.setEnabled(False)
+            pin_title.setProperty("cccp_role", "info")
             for snip in pinned_snippets:
                 name = snip.get("name", "Sans nom")
                 shortcut = snip.get("shortcut", "")
@@ -244,6 +341,7 @@ class SnippetPopupMenu:
                 if shortcut:
                     label += f"  [{shortcut}]"
                 action = menu.addAction(label)
+                action.setProperty("cccp_role", "content")
                 action.setData({
                     "type": "snippet",
                     "node": snip,
@@ -267,30 +365,50 @@ class SnippetPopupMenu:
         if not history:
             no_hist = hist_menu.addAction("Aucun historique")
             no_hist.setEnabled(False)
+            no_hist.setProperty("cccp_role", "info")
         else:
             for i, item in enumerate(history[:15]):
-                content = item.get("content", "").strip()
-                preview = content.replace("\n", " ").replace("\r", "")
-                if len(preview) > 40:
-                    preview = preview[:37] + "..."
                 time_str = item.get("timestamp", "").split(" ")[-1] if " " in item.get("timestamp", "") else ""
-                label = f"{i+1}. {preview}  ({time_str})" if time_str else f"{i+1}. {preview}"
+                if item.get("kind") == "image":
+                    w, h = item.get("width", 0), item.get("height", 0)
+                    label = f"{i+1}. 🖼️ Image {w}×{h}" + (f"  ({time_str})" if time_str else "")
+                    image_path = self.storage.image_path_for(item)
+                    action = hist_menu.addAction(label)
+                    action.setProperty("cccp_role", "content")
+                    action.setData({
+                        "type": "history",
+                        "item": item,
+                        "content": "",
+                        "title": f"📋 Historique #{i+1} (image)"
+                    })
+                    if image_path is not None:
+                        action.triggered.connect(
+                            lambda checked=False, p=str(image_path): self._paste_image_item(p, target_hwnd)
+                        )
+                else:
+                    content = item.get("content", "").strip()
+                    preview = content.replace("\n", " ").replace("\r", "")
+                    if len(preview) > 40:
+                        preview = preview[:37] + "..."
+                    label = f"{i+1}. {preview}  ({time_str})" if time_str else f"{i+1}. {preview}"
 
-                action = hist_menu.addAction(label)
-                action.setData({
-                    "type": "history",
-                    "item": item,
-                    "content": content,
-                    "title": f"📋 Historique #{i+1}"
-                })
-                action.triggered.connect(
-                    lambda checked=False, txt=content: self.on_select_paste(txt, target_hwnd)
-                )
+                    action = hist_menu.addAction(label)
+                    action.setProperty("cccp_role", "content")
+                    action.setData({
+                        "type": "history",
+                        "item": item,
+                        "content": content,
+                        "title": f"📋 Historique #{i+1}"
+                    })
+                    action.triggered.connect(
+                        lambda checked=False, txt=content: self.on_select_paste(txt, target_hwnd)
+                    )
 
         menu.addSeparator()
 
         # Ouvrir le gestionnaire
         mgr_action = menu.addAction("⚙️ Ouvrir le gestionnaire CCCP...")
+        mgr_action.setProperty("cccp_role", "keep")
         mgr_action.triggered.connect(self.on_open_manager)
 
         # Position and display
@@ -306,6 +424,7 @@ class SnippetPopupMenu:
         if not nodes:
             empty_action = parent_menu.addAction("(Vide)")
             empty_action.setEnabled(False)
+            empty_action.setProperty("cccp_role", "info")
             return
 
         for node in nodes:
@@ -324,6 +443,7 @@ class SnippetPopupMenu:
                     label += f"  [{shortcut}]"
 
                 action = parent_menu.addAction(label)
+                action.setProperty("cccp_role", "content")
                 action.setData({
                     "type": "snippet",
                     "node": node,

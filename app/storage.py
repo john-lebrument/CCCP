@@ -1,16 +1,20 @@
 import json
 import uuid
 import time
+import shutil
+import hashlib
 from datetime import datetime
 from pathlib import Path
 from typing import List, Dict, Any, Optional, Tuple
 
-from app.config import DATA_DIR, DATA_FILE, DEFAULT_MAX_HISTORY, DEFAULT_SNIPPETS
+from app.config import DATA_DIR, DATA_FILE, DATA_IMAGES_DIR, DEFAULT_MAX_HISTORY, DEFAULT_SNIPPETS
 
 
 class StorageManager:
-    def __init__(self, data_file: Optional[Path] = None):
+    def __init__(self, data_file: Optional[Path] = None,
+                 images_dir: Optional[Path] = None):
         self.data_file = data_file or DATA_FILE
+        self.images_dir = Path(images_dir) if images_dir else DATA_IMAGES_DIR
         self.history: List[Dict[str, Any]] = []
         self.snippets: List[Dict[str, Any]] = []
         self.settings: Dict[str, Any] = {
@@ -83,18 +87,121 @@ class StorageManager:
         # Enforce max history limit
         max_h = int(self.settings.get("max_history", DEFAULT_MAX_HISTORY))
         if len(self.history) > max_h:
+            dropped = self.history[max_h:]
             self.history = self.history[:max_h]
+            for it in dropped:
+                self._delete_image_file(it)
 
         self.save()
         return True
 
     def remove_history_item(self, item_id: str) -> None:
+        for item in self.history:
+            if item.get("id") == item_id:
+                self._delete_image_file(item)
+                break
         self.history = [item for item in self.history if item.get("id") != item_id]
         self.save()
 
     def clear_history(self) -> None:
+        for item in self.history:
+            self._delete_image_file(item)
         self.history.clear()
         self.save()
+
+    # --- Image History (images du presse-papier, stockées dans data/images) ---
+    def image_path_for(self, item: Dict[str, Any]):
+        """Chemin absolu du PNG d'un élément image (ou None)."""
+        if item.get("kind") == "image" and item.get("image_file"):
+            return self.images_dir / item["image_file"]
+        return None
+
+    def _delete_image_file(self, item: Dict[str, Any]) -> None:
+        try:
+            p = self.image_path_for(item)
+            if p and p.exists():
+                p.unlink()
+        except Exception:
+            pass
+
+    def _purge_orphaned_images(self) -> None:
+        """Supprime les fichiers PNG non plus référencés par l'historique."""
+        try:
+            if not self.images_dir.is_dir():
+                return
+            referenced = {
+                it.get("image_file")
+                for it in self.history
+                if it.get("kind") == "image" and it.get("image_file")
+            }
+            for f in self.images_dir.iterdir():
+                if f.suffix.lower() == ".png" and f.name not in referenced:
+                    f.unlink()
+        except Exception:
+            pass
+
+    def add_image_history(self, qimage) -> bool:
+        """Ajoute une image du presse-papier à l'historique (PNG dans data/images).
+
+        Les vidéos ne sont jamais capturées : seul le bitmap (QImage) est traité.
+        Retourne True si l'image a été ajoutée, False si elle est en double.
+        """
+        if qimage is None:
+            return False
+        if getattr(qimage, "isNull", None) and qimage.isNull():
+            return False
+
+        self.images_dir.mkdir(parents=True, exist_ok=True)
+        item_id = str(uuid.uuid4())
+        filename = f"{item_id}.png"
+        target = self.images_dir / filename
+        try:
+            if not qimage.save(str(target), "PNG"):
+                return False
+            file_bytes = target.read_bytes()
+        except Exception:
+            if target.exists():
+                target.unlink()
+            return False
+
+        content_hash = hashlib.md5(file_bytes).hexdigest()
+
+        # Déjà l'élément le plus récent -> ne pas dupliquer
+        if self.history and self.history[0].get("content_hash") == content_hash:
+            target.unlink()
+            return False
+
+        # Retirer une occurrence existante (l'image remonte en tête)
+        kept = []
+        for item in self.history:
+            if item.get("content_hash") == content_hash:
+                self._delete_image_file(item)
+            else:
+                kept.append(item)
+        self.history = kept
+
+        item = {
+            "id": item_id,
+            "kind": "image",
+            "image_file": filename,
+            "content_hash": content_hash,
+            "width": int(qimage.width()),
+            "height": int(qimage.height()),
+            "timestamp": datetime.now().strftime("%d/%m/%Y %H:%M:%S"),
+            "time_epoch": time.time(),
+            "length": 0,
+        }
+        self.history.insert(0, item)
+
+        max_h = int(self.settings.get("max_history", DEFAULT_MAX_HISTORY))
+        if len(self.history) > max_h:
+            dropped = self.history[max_h:]
+            self.history = self.history[:max_h]
+            for it in dropped:
+                self._delete_image_file(it)
+
+        self.save()
+        return True
 
     # --- Snippets Tree Management ---
     def get_all_snippets_flat(self) -> List[Tuple[Dict[str, Any], str]]:
@@ -288,6 +395,16 @@ class StorageManager:
                 export_dict["history"] = self.history
             with open(target_path, "w", encoding="utf-8") as f:
                 json.dump(export_dict, f, ensure_ascii=False, indent=2)
+
+            # Export auto-suffisant : on copie les images référencées
+            # dans un dossier "cccp_images" à côté du JSON.
+            if include_history:
+                images_out = Path(target_path).parent / "cccp_images"
+                for item in self.history:
+                    src = self.image_path_for(item)
+                    if src and src.exists():
+                        images_out.mkdir(parents=True, exist_ok=True)
+                        shutil.copy2(src, images_out / src.name)
             return True
         except Exception as e:
             print(f"[Storage] Export error: {e}")
@@ -306,13 +423,26 @@ class StorageManager:
                 self.snippets.extend(new_snippets)
                 # Merge history without duplicates
                 existing_contents = {h.get("content") for h in self.history}
+                existing_hashes = {h.get("content_hash") for h in self.history}
                 for h in new_history:
-                    if h.get("content") not in existing_contents:
+                    if (h.get("content") not in existing_contents
+                            and h.get("content_hash") not in existing_hashes):
                         self.history.append(h)
             else:
                 self.snippets = new_snippets
                 if new_history:
                     self.history = new_history
+
+            # Restore image files bundled next to the exported JSON
+            images_src = Path(source_path).parent / "cccp_images"
+            if images_src.is_dir():
+                self.images_dir.mkdir(parents=True, exist_ok=True)
+                for f in images_src.iterdir():
+                    if f.is_file():
+                        shutil.copy2(f, self.images_dir / f.name)
+
+            if not merge:
+                self._purge_orphaned_images()
 
             self.save()
             return True

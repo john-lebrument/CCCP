@@ -1,5 +1,6 @@
 import sys
 import ctypes
+from pathlib import Path
 from PyQt6.QtWidgets import QApplication
 from PyQt6.QtCore import Qt, QTimer
 
@@ -38,13 +39,21 @@ def main():
     def handle_paste(text: str, target_hwnd=None):
         clipboard_mgr.paste_text(text, target_hwnd=target_hwnd)
 
+    def handle_paste_image(image_path, target_hwnd=None):
+        clipboard_mgr.paste_image(Path(image_path), target_hwnd=target_hwnd)
+
+    # Vraie fermeture (utilisée par la tray et par la mise à jour auto)
+    def handle_quit():
+        hook_mgr.stop()
+        app.quit()
+
     def handle_open_manager():
         window.show()
         window.raise_()
         window.activateWindow()
 
     # UI Windows & Tray
-    window = MainWindow(storage, clipboard_mgr, hook_mgr)
+    window = MainWindow(storage, clipboard_mgr, hook_mgr, on_force_quit=handle_quit)
     window.setWindowIcon(app_icon)
 
     # Popup menu for Alt + Right Click
@@ -52,12 +61,9 @@ def main():
         storage=storage,
         on_select_paste=handle_paste,
         on_open_manager=handle_open_manager,
-        on_data_changed=window._refresh_snippets_tree
+        on_data_changed=window._refresh_snippets_tree,
+        on_select_paste_image=handle_paste_image
     )
-
-    def handle_quit():
-        hook_mgr.stop()
-        app.quit()
 
     def handle_clear_history():
         storage.clear_history()

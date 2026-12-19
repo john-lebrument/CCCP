@@ -240,5 +240,164 @@ class TestSmartClipboard(unittest.TestCase):
         self.assertFalse((output / "data" / "clipboard_data.json").exists())
 
 
+class TestImageHistory(unittest.TestCase):
+    """Stockage des images du presse-papier (PNG dans data/images, jamais de vidéo)."""
+
+    def setUp(self):
+        from PyQt6.QtGui import QImage
+        self.QImage = QImage
+        self.temp_dir = tempfile.TemporaryDirectory()
+        root = Path(self.temp_dir.name)
+        self.storage = StorageManager(
+            data_file=root / "test_data.json",
+            images_dir=root / "images",
+        )
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def _make_image(self, w: int, h: int, color: int = 0xFF0000FF) -> "QImage":
+        img = self.QImage(w, h, self.QImage.Format.Format_ARGB32)
+        img.fill(color)
+        return img
+
+    def test_image_added_with_png_file(self):
+        img = self._make_image(20, 10, 0xFF00FF00)
+        added = self.storage.add_image_history(img)
+        self.assertTrue(added)
+        self.assertEqual(len(self.storage.history), 1)
+        item = self.storage.history[0]
+        self.assertEqual(item["kind"], "image")
+        self.assertEqual(item["width"], 20)
+        self.assertEqual(item["height"], 10)
+        path = self.storage.image_path_for(item)
+        self.assertIsNotNone(path)
+        self.assertTrue(path.is_file())
+
+    def test_image_dedup_same_image(self):
+        img1 = self._make_image(8, 8, 0xFF00FF00)
+        img2 = self._make_image(8, 8, 0xFF00FF00)
+        self.assertTrue(self.storage.add_image_history(img1))
+        # Même contenu -> pas de doublon
+        self.assertFalse(self.storage.add_image_history(img2))
+        self.assertEqual(len(self.storage.history), 1)
+
+    def test_image_readd_moves_to_top(self):
+        img1 = self._make_image(8, 8, 0xFF0000FF)
+        img2 = self._make_image(8, 8, 0xFF00FF00)
+        self.storage.add_image_history(img1)
+        self.storage.add_image_history(img2)
+        self.assertEqual(self.storage.history[0]["height"], 8)
+        # Re-ajouter la première image : elle remonte en tête, pas de doublon
+        self.storage.add_image_history(img1)
+        self.assertEqual(len(self.storage.history), 2)
+        self.assertEqual(
+            self.storage.history[0]["content_hash"],
+            self._hash_of(img1),
+        )
+
+    def _hash_of(self, img):
+        import hashlib
+        import os
+        fd, tmp = __import__("tempfile").mkstemp(suffix=".png")
+        os.close(fd)
+        try:
+            img.save(tmp, "PNG")
+            with open(tmp, "rb") as f:
+                return hashlib.md5(f.read()).hexdigest()
+        finally:
+            os.remove(tmp)
+
+    def test_image_max_limit_removes_files(self):
+        self.storage.settings["max_history"] = 2
+        imgs = [self._make_image(8, 8, c) for c in (0xFF0000FF, 0xFF00FF00, 0xFFFF00FF)]
+        for img in imgs:
+            self.storage.add_image_history(img)
+        self.assertEqual(len(self.storage.history), 2)
+        # Le fichier de l'image éjectée doit être supprimé du disque
+        remaining_files = {
+            it["image_file"] for it in self.storage.history
+            if it.get("kind") == "image"
+        }
+        disk_files = {f.name for f in self.storage.images_dir.glob("*.png")}
+        self.assertEqual(remaining_files, disk_files)
+
+    def test_remove_history_item_deletes_image_file(self):
+        self.storage.add_image_history(self._make_image(8, 8, 0xFF0000FF))
+        item = self.storage.history[0]
+        path = self.storage.image_path_for(item)
+        self.storage.remove_history_item(item["id"])
+        self.assertFalse(path.exists())
+        self.assertEqual(len(self.storage.history), 0)
+
+    def test_export_import_restores_images(self):
+        self.storage.add_image_history(self._make_image(16, 9, 0xFF0000FF))
+        self.storage.add_history("Un texte de test")
+
+        export_root = Path(self.temp_dir.name) / "export"
+        export_root.mkdir()
+        json_path = export_root / "cccp_export.json"
+        self.storage.export_data(json_path)
+
+        # Les images sont copiées à côté du JSON
+        images_out = export_root / "cccp_images"
+        self.assertTrue(images_out.is_dir())
+        self.assertEqual(len(list(images_out.glob("*.png"))), 1)
+
+        # Import dans un stockage neuf (autre dossier d'images)
+        import_root = Path(self.temp_dir.name) / "import"
+        import_root.mkdir()
+        new_storage = StorageManager(
+            data_file=import_root / "test_data.json",
+            images_dir=import_root / "images",
+        )
+        new_storage.import_data(json_path, merge=False)
+        image_items = [it for it in new_storage.history if it.get("kind") == "image"]
+        self.assertEqual(len(image_items), 1)
+        restored = new_storage.image_path_for(image_items[0])
+        self.assertTrue(restored.is_file())
+
+
+class TestUpdaterVersions(unittest.TestCase):
+    """Comparaison des versions pour la mise à jour auto (GitHub)."""
+
+    def test_parse_version(self):
+        from app.updater import parse_version
+        self.assertEqual(parse_version("1.4"), (1, 4, 0))
+        self.assertEqual(parse_version("v1.3.1"), (1, 3, 1))
+        self.assertEqual(parse_version("1.4-beta"), (1, 4, 0))
+        self.assertEqual(parse_version("2.0.10"), (2, 0, 10))
+        self.assertEqual(parse_version(""), (0, 0, 0))
+
+    def test_is_newer(self):
+        from app.updater import is_newer
+        self.assertTrue(is_newer("1.4", "1.3"))
+        self.assertTrue(is_newer("1.3.1", "1.3"))
+        self.assertFalse(is_newer("1.3", "1.4"))
+        self.assertFalse(is_newer("1.4", "1.4"))
+        self.assertFalse(is_newer("1.4", "2.0"))
+
+
+class TestAutostart(unittest.TestCase):
+    """Commande de lancement au démarrage (registre HKCU\\...\\Run)."""
+
+    def test_launch_command_not_frozen_points_to_main_py(self):
+        from app import autostart
+        cmd = autostart._current_launch_command()
+        self.assertIn("main.py", cmd)
+
+    def test_set_and_query_autostart(self):
+        # Le registre est modifié pour l'utilisateur courant : on le restaure après.
+        from app import autostart
+        previous = autostart.is_autostart()
+        try:
+            autostart.set_autostart(True)
+            self.assertTrue(autostart.is_autostart())
+            autostart.set_autostart(False)
+            self.assertFalse(autostart.is_autostart())
+        finally:
+            autostart.set_autostart(previous)
+
+
 if __name__ == "__main__":
     unittest.main()
