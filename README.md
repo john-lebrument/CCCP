@@ -8,7 +8,7 @@ Application Windows portable de gestion intelligente et persistante du presse-pa
 
 ## 📥 Téléchargement Direct (Version Portable Autonome)
 
-👉 **[Télécharger l’archive portable assainie (v1.3.1)](https://github.com/john-lebrument/CCCP/releases/download/v1.3.1/CCCP_v1.3.1_Portable.zip)** *(prête à l’emploi, sans installateur ; données personnelles exclues)*
+👉 **[Télécharger l’archive portable assainie (v1.4)](https://github.com/john-lebrument/CCCP/releases/download/v1.4/CCCP_v1.4_Portable.zip)** *(prête à l’emploi, sans installateur ; données personnelles exclues)*
 
 1. Téléchargez et décompressez l'archive ZIP sur votre ordinateur ou clé USB.
 2. Double-cliquez sur `cccp_1.4.exe` (ou `Lancer_cccp.bat`).
