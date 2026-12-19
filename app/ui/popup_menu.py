@@ -247,7 +247,7 @@ class SnippetPopupMenu:
         def _filter(menu_item: QMenu) -> bool:
             any_visible = False
             for action in menu_item.actions():
-                if action.isWidgetAction():
+                if action.property("cccp_widget"):
                     continue  # la barre de recherche reste toujours visible
                 if action.isSeparator():
                     action.setVisible(False)
@@ -292,10 +292,8 @@ class SnippetPopupMenu:
             app_clip.clear()
             app_clip.setPixmap(pixmap)
 
-    def show_at(self, x: int, y: int, target_hwnd: Optional[int] = None) -> None:
-        # Force Windows foreground activation
-        user32.AllowSetForegroundWindow(-1)
-
+    def build_menu(self, target_hwnd: Optional[int] = None) -> CustomPopupMenu:
+        """Construit le menu flottant (testable sans l'afficher)."""
         menu = CustomPopupMenu()
         menu.setStyleSheet(self.MENU_STYLESHEET)
         self.current_menu = menu
@@ -310,16 +308,17 @@ class SnippetPopupMenu:
         title_action.setProperty("cccp_role", "info")
         menu.addSeparator()
 
-        # Barre de recherche : filtre les entrées du menu en temps réel
+        # Barre de recherche : action widget en haut du menu (filtre en temps réel).
+        # Qt 6.12+ : QWidgetAction n'est plus un widget -> setDefaultWidget().
         search_widget = QLineEdit()
         search_widget.setPlaceholderText("🔍 Filtrer les extraits et l'historique...")
         search_widget.setFixedWidth(260)
         search_widget.setStyleSheet("padding: 4px 6px;")
-        search_widget.returnPressed.connect(lambda: menu.close())
         search_action = QWidgetAction(menu)
-        search_action.setWidget(search_widget)
+        search_action.setDefaultWidget(search_widget)
         search_action.setProperty("cccp_role", "keep")
-        menu.addAction(search_action)
+        search_action.setProperty("cccp_widget", True)
+        search_widget.returnPressed.connect(lambda: menu.close())
 
         def _on_search(text: str):
             if text.strip():
@@ -327,6 +326,7 @@ class SnippetPopupMenu:
             else:
                 self._reset_menu_filter(menu)
         search_widget.textChanged.connect(_on_search)
+        menu.addAction(search_action)
 
         # 1. Extraits épinglés
         pinned_snippets = self.storage.get_pinned_snippets()
@@ -410,6 +410,14 @@ class SnippetPopupMenu:
         mgr_action = menu.addAction("⚙️ Ouvrir le gestionnaire CCCP...")
         mgr_action.setProperty("cccp_role", "keep")
         mgr_action.triggered.connect(self.on_open_manager)
+
+        return menu
+
+    def show_at(self, x: int, y: int, target_hwnd: Optional[int] = None) -> None:
+        # Force Windows foreground activation
+        user32.AllowSetForegroundWindow(-1)
+
+        menu = self.build_menu(target_hwnd)
 
         # Position and display
         pos = QPoint(x, y)

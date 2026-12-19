@@ -8,7 +8,7 @@ import argparse
 import shutil
 from pathlib import Path
 
-VERSION = "1.4"
+VERSION = "1.4.1"
 APP_BASE_NAME = "cccp"
 EXE_NAME = f"{APP_BASE_NAME}_{VERSION}.exe"
 FOLDER_NAME = f"{APP_BASE_NAME}_{VERSION}"
@@ -65,9 +65,9 @@ def package(source_dist: Path, output_dir: Path, replace: bool = False) -> Path:
 def main() -> None:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--source-dist", type=Path, default=DEFAULT_SRC_DIST,
-                        help="PyInstaller folder build (default: dist/cccp_1.4)")
+                        help="PyInstaller folder build (default: dist/cccp_1.4.1)")
     parser.add_argument("--output-dir", type=Path, default=DEFAULT_OUTPUT_DIR,
-                        help="Package destination (default: releases/cccp_1.4)")
+                        help="Package destination (default: releases/cccp_1.4.1)")
     parser.add_argument("--replace", action="store_true",
                         help="Replace an existing output folder")
     args = parser.parse_args()

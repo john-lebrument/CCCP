@@ -18,7 +18,7 @@ ICON_PNG = ICON_DIR / "icone.png"
 
 APP_NAME = "cccp"
 APP_TITLE = "CCCP - Couper, Copier, Coller, Persistant"
-APP_VERSION = "1.4"
+APP_VERSION = "1.4.1"
 
 # GitHub release used by the built-in updater (Paramètres > Mise à jour)
 GITHUB_REPO_OWNER = "john-lebrument"

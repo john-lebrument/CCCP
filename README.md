@@ -1,4 +1,4 @@
-# ⚡ CCCP - Couper, Copier, Coller, Persistant (v1.4)
+# ⚡ CCCP - Couper, Copier, Coller, Persistant (v1.4.1)
 
 Application Windows portable de gestion intelligente et persistante du presse-papier et d'extraits textuels avec arborescence, raccourcis clavier globaux et menu flottant déclenchable au curseur (souris ou clavier).
 
@@ -8,11 +8,13 @@ Application Windows portable de gestion intelligente et persistante du presse-pa
 
 ## 📥 Téléchargement Direct (Version Portable Autonome)
 
-👉 **[Télécharger l’archive portable assainie (v1.4)](https://github.com/john-lebrument/CCCP/releases/download/v1.4/CCCP_v1.4_Portable.zip)** *(prête à l’emploi, sans installateur ; données personnelles exclues)*
+👉 **[Télécharger l’archive portable assainie (v1.4.1)](https://github.com/john-lebrument/CCCP/releases/download/v1.4.1/CCCP_v1.4.1_Portable.zip)** *(prête à l’emploi, sans installateur ; données personnelles exclues)*
 
 1. Téléchargez et décompressez l'archive ZIP sur votre ordinateur ou clé USB.
-2. Double-cliquez sur `cccp_1.4.exe` (ou `Lancer_cccp.bat`).
+2. Double-cliquez sur `cccp_1.4.1.exe` (ou `Lancer_cccp.bat`).
 3. L'application se loge discrètement près de l'horloge Windows !
+
+> **v1.4.1 (correctif)** : corrige le plantage du menu flottant et rend le raccourci global (ex. `F6`) fiable — il ouvre le même menu qu'`Alt + Clic Droit`, qui continue de fonctionner. Gestion 64-bit des fenêtres cibles.
 
 ---
 
@@ -82,7 +84,7 @@ python main.py
 ```bash
 python package_release.py
 ```
-L'exécutable autonome `cccp_1.4.exe` est généré avec son icône officielle et son environnement complet.
+L'exécutable autonome `cccp_1.4.1.exe` est généré avec son icône officielle et son environnement complet.
 
 ---
 

@@ -77,19 +77,31 @@ def main():
     tray.show()
 
     # Hook signals
-    def on_alt_right_click(x: int, y: int, target_hwnd: int):
-        QTimer.singleShot(15, lambda: popup.show_at(x, y, target_hwnd))
+    def on_alt_right_click(x: int, y: int, target_hwnd):
+        # Côté hotkey (F6), la fenêtre au 1er plan peut être None/0 -> on laisse None.
+        # On protège le thread UI : une erreur dans le menu ne doit jamais faire planter l'app.
+        def _show():
+            try:
+                popup.show_at(x, y, target_hwnd or None)
+            except Exception as exc:  # noqa: BLE001
+                print(f"[CCCP] Erreur à l'affichage du menu flottant : {exc}", file=sys.stderr)
+        QTimer.singleShot(15, _show)
 
     def on_hotkey(snippet_id: str):
-        # Look for snippet in flat list
-        for node, _ in storage.get_all_snippets_flat():
-            if node.get("id") == snippet_id:
-                content = node.get("content", "")
-                if content:
-                    storage.bump_snippet(snippet_id)
-                    window._refresh_snippets_tree()
-                    handle_paste(content)
-                break
+        def _paste():
+            try:
+                # Look for snippet in flat list
+                for node, _ in storage.get_all_snippets_flat():
+                    if node.get("id") == snippet_id:
+                        content = node.get("content", "")
+                        if content:
+                            storage.bump_snippet(snippet_id)
+                            window._refresh_snippets_tree()
+                            handle_paste(content)
+                        break
+            except Exception as exc:  # noqa: BLE001
+                print(f"[CCCP] Erreur au collage d'extrait via raccourci : {exc}", file=sys.stderr)
+        QTimer.singleShot(50, _paste)
 
     hook_mgr.signals.alt_right_click_triggered.connect(on_alt_right_click)
     hook_mgr.signals.hotkey_triggered.connect(on_hotkey)

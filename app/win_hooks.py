@@ -62,6 +62,35 @@ user32.RegisterHotKey.restype = wintypes.BOOL
 user32.UnregisterHotKey.argtypes = [wintypes.HWND, ctypes.c_int]
 user32.UnregisterHotKey.restype = wintypes.BOOL
 
+# Déclarations 64-bit sûres pour la position du curseur / fenêtre au premier plan.
+# Sans restype, ctypes renvoie c_int et tronque les HWND (pointeurs) en 64-bit.
+user32.GetCursorPos.argtypes = [ctypes.POINTER(POINT)]
+user32.GetCursorPos.restype = wintypes.BOOL
+user32.GetForegroundWindow.argtypes = []
+user32.GetForegroundWindow.restype = wintypes.HWND
+user32.PostThreadMessageW.argtypes = [wintypes.DWORD, wintypes.UINT, wintypes.WPARAM, wintypes.LPARAM]
+user32.PostThreadMessageW.restype = wintypes.BOOL
+user32.GetAsyncKeyState.argtypes = [ctypes.c_int]
+user32.GetAsyncKeyState.restype = ctypes.c_short
+user32.AllowSetForegroundWindow.argtypes = [wintypes.DWORD]
+user32.AllowSetForegroundWindow.restype = wintypes.BOOL
+user32.IsWindow.argtypes = [wintypes.HWND]
+user32.IsWindow.restype = wintypes.BOOL
+user32.SetForegroundWindow.argtypes = [wintypes.HWND]
+user32.SetForegroundWindow.restype = wintypes.BOOL
+user32.SetFocus.argtypes = [wintypes.HWND]
+user32.SetFocus.restype = wintypes.HWND
+user32.SetActiveWindow.argtypes = [wintypes.HWND]
+user32.SetActiveWindow.restype = wintypes.HWND
+user32.ShowWindow.argtypes = [wintypes.HWND, ctypes.c_int]
+user32.ShowWindow.restype = wintypes.BOOL
+user32.IsIconic.argtypes = [wintypes.HWND]
+user32.IsIconic.restype = wintypes.BOOL
+user32.GetWindowThreadProcessId.argtypes = [wintypes.HWND, ctypes.POINTER(wintypes.DWORD)]
+user32.GetWindowThreadProcessId.restype = wintypes.DWORD
+user32.AttachThreadInput.argtypes = [wintypes.DWORD, wintypes.DWORD, wintypes.BOOL]
+user32.AttachThreadInput.restype = wintypes.BOOL
+
 
 def parse_shortcut(shortcut_str: str) -> Optional[Tuple[int, int]]:
     """Parse a string like 'Ctrl+Alt+D' or 'Win+Num1' into (modifiers, vk_code)."""
@@ -150,7 +179,10 @@ def parse_shortcut(shortcut_str: str) -> Optional[Tuple[int, int]]:
 
 
 class WindowsHookSignals(QObject):
-    alt_right_click_triggered = pyqtSignal(int, int, int)  # x, y, target_hwnd
+    # x, y en int (positions d'écran, tiennent dans un int 32-bit).
+    # target_hwnd en object : c'est un pointeur 64-bit sur Windows 64-bit,
+    # un int Qt (32-bit) le tronquerait et corromprait le HWND.
+    alt_right_click_triggered = pyqtSignal(int, int, object)  # x, y, target_hwnd
     hotkey_triggered = pyqtSignal(str)  # snippet_id
 
 

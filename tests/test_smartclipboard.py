@@ -378,6 +378,88 @@ class TestUpdaterVersions(unittest.TestCase):
         self.assertFalse(is_newer("1.4", "2.0"))
 
 
+class TestPopupMenuBuild(unittest.TestCase):
+    """Régression : le menu flottant doit se CONSTRUIRE sans crash (F6 / Alt+clic droit).
+
+    Bug corrigé en v1.4.1 : la barre de recherche utilisait QWidgetAction.setWidget()
+    qui n'existe pas en Qt -> AttributeError au build du menu -> PyQt tuait l'app.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        import os
+        os.environ.setdefault("QT_QPA_PLATFORM", "offscreen")
+        from PyQt6.QtWidgets import QApplication
+        cls.app = QApplication.instance() or QApplication([])
+
+    def setUp(self):
+        self.temp_dir = tempfile.TemporaryDirectory()
+        self.storage = StorageManager(data_file=Path(self.temp_dir.name) / "test_data.json")
+        self.storage.add_history("Entrée de test")
+        from app.ui.popup_menu import SnippetPopupMenu
+        self.popup = SnippetPopupMenu(
+            storage=self.storage,
+            on_select_paste=lambda t, h=None: None,
+            on_open_manager=lambda: None,
+            on_data_changed=lambda: None,
+            on_select_paste_image=lambda p, h=None: None,
+        )
+
+    def tearDown(self):
+        self.temp_dir.cleanup()
+
+    def test_build_menu_no_crash(self):
+        menu = self.popup.build_menu(None)
+        self.assertIsNotNone(menu)
+        self.assertGreater(len(menu.actions()), 0)
+        # Le menu doit contenir le titre, la barre de recherche est un widget d'angle.
+        labels = [a.text() for a in menu.actions() if a.text()]
+        self.assertTrue(any("CCCP" in t for t in labels))
+
+    def test_build_menu_has_search_action(self):
+        from PyQt6.QtWidgets import QLineEdit, QWidgetAction
+        menu = self.popup.build_menu(None)
+        search_actions = [a for a in menu.actions() if a.property("cccp_widget")]
+        self.assertEqual(len(search_actions), 1)
+        self.assertIsInstance(search_actions[0], QWidgetAction)
+        self.assertIsInstance(search_actions[0].defaultWidget(), QLineEdit)
+
+    def test_search_filter_hides_content_actions(self):
+        from PyQt6.QtWidgets import QLineEdit
+
+        def find_search_action(menu):
+            for a in menu.actions():
+                if a.property("cccp_widget"):
+                    return a
+            return None
+
+        def count_visible_content(menu):
+            n = 0
+            for a in menu.actions():
+                if a.property("cccp_role") == "content" and a.isVisible():
+                    n += 1
+                sub = a.menu()
+                if sub is not None:
+                    n += count_visible_content(sub)
+            return n
+
+        menu = self.popup.build_menu(None)
+        search_action = find_search_action(menu)
+        self.assertIsNotNone(search_action)
+        search_edit = search_action.defaultWidget()
+        self.assertIsInstance(search_edit, QLineEdit)
+        before = count_visible_content(menu)
+        self.assertGreater(before, 0)
+        search_edit.setText("zzz_rien_n_existe_")
+        after = count_visible_content(menu)
+        self.assertLess(after, before)
+        # La barre de recherche reste visible pendant le filtre.
+        self.assertTrue(search_action.isVisible())
+        # Et le reset restaure tout.
+        search_edit.setText("")
+        self.assertEqual(count_visible_content(menu), before)
+
+
 class TestAutostart(unittest.TestCase):
     """Commande de lancement au démarrage (registre HKCU\\...\\Run)."""
 

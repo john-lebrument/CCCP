@@ -6,10 +6,10 @@ from pathlib import Path
 from app.config import DEFAULT_SNIPPETS
 
 ROOT = Path(__file__).parent
-DIST_APP = ROOT / "dist" / "cccp_1.4"
-ZIP_OUTPUT = ROOT / "dist" / "CCCP_v1.4_Portable.zip"
+DIST_APP = ROOT / "dist" / "cccp_1.4.1"
+ZIP_OUTPUT = ROOT / "dist" / "CCCP_v1.4.1_Portable.zip"
 STAGING_ROOT = ROOT / "dist" / "staging_portable"
-STAGING = STAGING_ROOT / "CCCP_v1.4_Portable"
+STAGING = STAGING_ROOT / "CCCP_v1.4.1_Portable"
 
 def main():
     if STAGING_ROOT.exists():
@@ -24,7 +24,7 @@ def main():
         shutil.copytree(src_icone, STAGING / "Icone", dirs_exist_ok=True)
 
     bat_file = STAGING / "Lancer_cccp.bat"
-    bat_file.write_text('@echo off\nstart "" "%~dp0cccp_1.4.exe"\nexit\n', encoding="utf-8")
+    bat_file.write_text('@echo off\nstart "" "%~dp0cccp_1.4.1.exe"\nexit\n', encoding="utf-8")
 
     data_dir = STAGING / "data"
     data_dir.mkdir(parents=True, exist_ok=True)
@@ -44,12 +44,18 @@ def main():
 
     readme_file = STAGING / "README.txt"
     readme_file.write_text(
-        "CCCP (Couper, Copier, Coller, Persistant) v1.4 - Portable\n"
+        "CCCP (Couper, Copier, Coller, Persistant) v1.4.1 - Portable\n"
         "======================================================\n\n"
         "Lancement :\n"
-        "- Double-cliquez sur 'cccp_1.4.exe' ou 'Lancer_cccp.bat'.\n"
+        "- Double-cliquez sur 'cccp_1.4.1.exe' ou 'Lancer_cccp.bat'.\n"
         "- L'application se loge discrètement près de l'horloge Windows.\n"
         "- Pressez Alt + Clic Droit dans n'importe quelle application pour coller un extrait ou un historique !\n"
+        "- Le raccourci global (ex. F6, configurable dans Paramètres) ouvre le même menu flottant.\n"
+        "\n"
+        "Corrections v1.4.1 :\n"
+        "- Correction d'un plantage du menu flottant (barre de recherche mal initialisée).\n"
+        "- Le raccourci global (F6 par défaut) ouvre désormais le menu sans planter l'appli.\n"
+        "- Gestion 64-bit fiable des fenêtres cibles (collage dans la bonne fenêtre).\n"
         "\n"
         "Nouveautés v1.4 :\n"
         "- Capture des images du presse-papier (les vidéos ne sont PAS capturées).\n"
